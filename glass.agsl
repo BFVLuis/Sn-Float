@@ -1,0 +1,174 @@
+// Added here: barAccent (a cover/accent colour tint on the whole bar) and washAmount
+// (a blurred-cover look made from the accent colour; the shader never gets the cover picture).
+// BitGlass: liquid glass bars for Mochy
+// The optics follow the lens model described by QWEA0/Liquid-Glass-Android (MIT):
+// a rounded-rect SDF, an inverse-power refraction ring packed against the rim,
+// per-channel dispersion and a two-lobe rim light. Written from scratch for
+// Mochy's bar shader (no gravity sensor here: the light is fixed, you pick its angle).
+uniform shader content;
+uniform float2 size;
+uniform float margin;
+uniform float radius;
+uniform float density;
+uniform float quality;
+uniform float kind;
+layout(color) uniform half4 chrome;
+layout(color) uniform half4 accent;
+
+uniform float tintAlpha;   // how much of mochy's bar colour is mixed in
+uniform float refractDp;   // how far inward the rim samples, in dp
+uniform float bevelDp;     // width of the lens band, in dp
+uniform float falloff;     // inverse-power exponent 0..4 (0 = square bevel)
+uniform float dispersion;  // spectral fringe 0..1 (0 = off)
+uniform float saturation;  // vibrancy, 1 = unchanged
+uniform float shine;       // strength of the lit rim
+uniform float cornerGlow;  // lit rim on (1) / off (0)
+uniform float cornerAngle; // where the light comes from, degrees clockwise from up
+uniform float sideKeep;    // how much lens stays on the sides (0..1)
+uniform float monoAmount;  // white tone on the bar: 0 off, 1 normal, 1.5 strong
+uniform float miniRadius;  // mini player corner radius in dp (0 = mochy's value)
+uniform float miniAccent;  // accent tint on the mini player
+uniform float washAmount;  // cover colour wash: soft blurred blobs of the accent colour, 0 = off
+uniform float barAccent;   // accent tint on the nav bar and mini player (follows the cover with colours from the cover on)
+uniform float time;        // seconds, if mochy gives the bar a clock (0 = everything holds still)
+uniform float animLevel;   // 0 off, 1 calm (sheen + orbiting light), 2 lively (+ colour drift, breathing)
+
+// distance to the bar's edge: negative inside, positive outside
+float sdBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// how hard the glass bends x px inside the rim: 1 at the rim, 0 at the end of the band
+float lensSlope(float x, float bw, float p) {
+    float t = clamp(x / bw, 0.0, 1.0);
+    if (p < 0.01) {
+        return (1.0 - t) * (1.0 - t);
+    }
+    float k = bw * 0.25;
+    float endV = pow(5.0, -p);
+    float v = pow(1.0 + x / k, -p);
+    return clamp((v - endV) / (1.0 - endV), 0.0, 1.0);
+}
+
+half4 main(float2 p) {
+    float2 c = size * 0.5;
+    float2 hb = c - margin;
+    float calm = step(0.5, animLevel);
+    float lively = step(1.5, animLevel);
+
+    // the mini player isn't a full pill, so it can use its own radius
+    float rad = radius;
+    if (kind > 0.5 && kind < 1.5 && miniRadius > 0.0) {
+        rad = min(miniRadius * density, hb.y);
+    }
+
+    float2 q = p - c;
+    float d = sdBox(q, hb, rad);
+    float depth = max(-d, 0.0);
+    // nothing is drawn outside the shape, so a wrong radius can't saturate the corners
+    float inside = 1.0 - smoothstep(0.0, 2.0 * density, d);
+    float cover = 1.0 - smoothstep(-0.75, 0.75, d);
+
+    // outward normal from the distance field
+    float e = 1.0;
+    float2 g = float2(
+        sdBox(q + float2(e, 0.0), hb, rad) - sdBox(q - float2(e, 0.0), hb, rad),
+        sdBox(q + float2(0.0, e), hb, rad) - sdBox(q - float2(0.0, e), hb, rad));
+    float2 n = g / max(length(g), 0.0001);
+
+    // top and bottom bend fully, the sides only a little
+    float vert = mix(sideKeep, 1.0, smoothstep(0.15, 0.85, abs(n.y)));
+
+    // refraction: sample inward along the normal, harder the closer to the rim
+    float bw = max(bevelDp * density, 2.0);
+    float slope = lensSlope(depth, bw, falloff) * vert * inside;
+    // lively: the lens breathes a little
+    float breathe = 1.0 + 0.08 * sin(time * 1.1) * lively;
+    float2 sh = n * (refractDp * density * slope * breathe);
+
+    float4 col;
+    if (quality > 0.5 && dispersion > 0.001) {
+        // each colour channel bends a little differently
+        float r = content.eval(p - sh * (1.0 - dispersion * slope)).r;
+        float4 mid = float4(content.eval(p - sh));
+        float b = content.eval(p - sh * (1.0 + dispersion * slope)).b;
+        col = float4(r, mid.g, b, mid.a);
+    } else {
+        col = float4(content.eval(p - sh));
+    }
+
+    // vibrancy
+    float a = max(col.a, 0.0001);
+    float3 u = col.rgb / a;
+    float luma = dot(u, float3(0.299, 0.587, 0.114));
+    u = clamp(mix(float3(luma), u, saturation), 0.0, 1.0);
+    col.rgb = u * col.a;
+
+    // tint with mochy's bar colour, a bit more over bright backgrounds
+    float tint = clamp(tintAlpha * (0.85 + 0.4 * luma), 0.0, 1.0);
+    col.rgb = mix(col.rgb, float4(chrome).rgb * col.a, tint);
+
+    // a little white tone so the glass never reads as plain black
+    float vv = clamp((p.y - margin) / max(size.y - 2.0 * margin, 1.0), 0.0, 1.0);
+    float veil = 0.08 * monoAmount * (0.75 + 0.5 * (1.0 - vv));
+    col.rgb = mix(col.rgb, float3(col.a), clamp(veil, 0.0, 0.6));
+
+    // lively: the accent colour drifts slowly through the glass
+    float wob = 0.5 + 0.5 * sin(time * 0.6 + (p.x / size.x) * 4.0 + (p.y / size.y) * 1.5);
+    col.rgb = mix(col.rgb, float4(accent).rgb * col.a, 0.10 * wob * lively * inside);
+
+    // lit rim: two lobes facing the light and the opposite side, same peak,
+    // a thin bright line plus a short glow on the lit side
+    // calm: the light slowly circles the bar (about 18 s a lap)
+    float ang = (cornerAngle + calm * time * 20.0) * 0.0174533;
+    float2 L = float2(sin(ang), -cos(ang));
+    float lobeA = pow(max(dot(n, L), 0.0), 4.5);
+    float lobeB = pow(max(dot(n, -L), 0.0), 4.5);
+    float lineW = max(0.8 * density, 1.0);
+    float glowW = 2.4 * density;
+    float rimLine = 1.0 - smoothstep(0.0, lineW, depth);
+    float rimGlow = pow(1.0 - clamp(depth / (lineW + glowW), 0.0, 1.0), 1.5);
+    float rim = cornerGlow * shine * inside * ((lobeA + lobeB) * rimLine + 0.3 * lobeA * rimGlow);
+    col.rgb += col.a * clamp(rim, 0.0, 1.0);
+
+    // calm: a soft slanted light sweeps across the bar every few seconds
+    float ph = fract(time / 7.0);
+    float sweep = (ph * 1.7 - 0.35) * size.x;
+    float su = (p.x - sweep) + (p.y - c.y) * 0.45;
+    float sw = 28.0 * density;
+    float band = exp(-(su * su) / (sw * sw));
+    col.rgb += col.a * calm * inside * band * 0.11 * (0.6 + 0.4 * (1.0 - vv));
+
+    // accent tint on every bar (the cover's colour when the app follows the cover)
+    col.rgb = mix(col.rgb, float4(accent).rgb * col.a, clamp(barAccent, 0.0, 1.0) * inside);
+
+    // cover colour wash: three soft blobs of the accent colour drift across the bar, like a
+    // blurred album cover (colours only; the bar shader is not given the picture itself)
+    if (washAmount > 0.001) {
+        float2 wuv = p / size;
+        float wt = time * 0.25;
+        float2 wb1 = float2(0.16 + 0.12 * sin(wt), 0.50 + 0.25 * cos(wt * 1.3));
+        float2 wb2 = float2(0.52 + 0.15 * cos(wt * 0.8), 0.40 + 0.30 * sin(wt * 1.1 + 1.0));
+        float2 wb3 = float2(0.88 + 0.08 * sin(wt * 0.9 + 2.0), 0.60 + 0.25 * cos(wt * 0.7));
+        float wk1 = exp(-((wuv.x - wb1.x) * (wuv.x - wb1.x) * 14.0 + (wuv.y - wb1.y) * (wuv.y - wb1.y) * 5.0));
+        float wk2 = exp(-((wuv.x - wb2.x) * (wuv.x - wb2.x) * 14.0 + (wuv.y - wb2.y) * (wuv.y - wb2.y) * 5.0));
+        float wk3 = exp(-((wuv.x - wb3.x) * (wuv.x - wb3.x) * 14.0 + (wuv.y - wb3.y) * (wuv.y - wb3.y) * 5.0));
+        float3 wa = float4(accent).rgb;
+        float3 wc1 = wa;
+        float3 wc2 = mix(wa, float3(1.0), 0.35);
+        float3 wc3 = wa * 0.55;
+        float wsum = max(wk1 + wk2 + wk3, 0.001);
+        float3 wcol = (wc1 * wk1 + wc2 * wk2 + wc3 * wk3) / wsum;
+        float wstr = clamp(wk1 + wk2 + wk3, 0.0, 1.0) * clamp(washAmount, 0.0, 1.0);
+        col.rgb = mix(col.rgb, wcol * col.a, wstr * inside);
+    }
+
+    // mini player only: a little accent so it stands apart from the nav bar
+    if (kind > 0.5 && kind < 1.5) {
+        col.rgb = mix(col.rgb, float4(accent).rgb * col.a, miniAccent);
+    }
+
+    col.rgb = min(col.rgb, float3(col.a));
+    return half4(col * cover);
+}

@@ -1,0 +1,193 @@
+// visualizer.agsl: multi-style visualizer for Sn-Float.
+// The manifest rotates this block -90 degrees on the right edge and the bottom-right corner, so the
+// shapes sit along the RIGHT edge of the screen and grow leftwards. On the bottom placement it is not rotated.
+// The theme only exposes a single bass level, so this is not a true spectrum: every shape moves on its
+// own timing and the whole thing swells with the bass (strongest in the middle). It sinks to a low
+// line when paused.
+// The output is premultiplied: rgb never exceeds alpha.
+//
+// vstyle:  0 Bars      1 Mirror    2 Dots     3 Wave     4 Area
+//          5 LED       6 Capsules  7 Needles  8 Aurora
+uniform float2 size;
+uniform float time;
+uniform float bass;
+uniform float playing;
+uniform float intensity;
+uniform float bars;      // number of columns
+uniform float colorMode; // 0 blend, 1 white, 2 accent
+uniform float vstyle;    // see list above
+layout(color) uniform half4 cover;
+layout(color) uniform half4 accent;
+
+float hash(float n) {
+    return fract(sin(n * 91.3458) * 47453.5453);
+}
+
+// per-bar height 0..1, used by every bar-like style
+float barLevel(float idx, float centre) {
+    float a1 = 0.5 + 0.5 * sin(time * (2.0 + 4.0 * hash(idx)) + 6.2831 * hash(idx + 11.0));
+    float a2 = 0.5 + 0.5 * sin(time * (1.0 + 2.0 * hash(idx + 5.0)) + idx * 0.7);
+    float level = clamp(bass, 0.0, 1.0);
+    float h = (0.22 + 0.78 * (0.6 * a1 + 0.4 * a2)) * (0.40 + 0.60 * level) * centre;
+    return mix(0.08, h, playing);
+}
+
+// smooth continuous height 0..1 over x, used by Wave, Area and Aurora
+float flow(float x, float seed) {
+    float level = clamp(bass, 0.0, 1.0);
+    float s = 0.5
+        + 0.25 * sin(x * 9.0 + time * 2.3 + seed)
+        + 0.15 * sin(x * 17.0 - time * 3.1 + seed * 1.7)
+        + 0.10 * sin(x * 31.0 + time * 4.7 + seed * 2.3);
+    float centre = 1.0 - 0.30 * abs(x - 0.5) * 2.0;
+    float h = (0.20 + 0.80 * s) * (0.40 + 0.60 * level) * centre;
+    return mix(0.08, h, playing);
+}
+
+float3 baseColour() {
+    float3 base = mix(float3(accent.rgb), float3(cover.rgb), 0.5);
+    float3 col = mix(base, float3(1.0), 0.3);
+    if (colorMode > 1.5) {
+        col = mix(float3(accent.rgb), float3(1.0), 0.15);
+    } else if (colorMode > 0.5) {
+        col = float3(1.0);
+    }
+    return col;
+}
+
+half4 finish(float3 col, float a) {
+    a = clamp(a, 0.0, 1.0);
+    col = clamp(col, 0.0, 1.0);
+    return half4(float4(col * a, a));
+}
+
+half4 main(float2 p) {
+    float2 uv = p / size;
+    float y = 1.0 - uv.y;               // 0 at the base, 1 at the tip
+    float3 white = float3(1.0);
+    float3 col0 = baseColour();
+
+    float idx = floor(uv.x * bars);
+    float fx = fract(uv.x * bars);
+    float cellW = size.x / bars;
+    float centre = 1.0 - 0.30 * abs(uv.x - 0.5) * 2.0;
+    float h = barLevel(idx, centre);
+    float inside = step(0.10, fx) * step(fx, 0.90);
+
+    // ---- 0: Bars (the original) ----
+    if (vstyle < 0.5) {
+        float on = step(y, h) * inside;
+        float3 col = mix(col0, white, smoothstep(0.55, 1.0, y / max(h, 0.001)) * 0.35);
+        return finish(col, on * intensity * (1.0 - 0.25 * y));
+    }
+
+    // ---- 1: Mirror, bars grow out from the middle line ----
+    if (vstyle < 1.5) {
+        float d = abs(uv.y - 0.5) * 2.0;
+        float on = step(d, h) * inside;
+        float3 col = mix(col0, white, smoothstep(0.55, 1.0, d / max(h, 0.001)) * 0.40);
+        return finish(col, on * intensity * (1.0 - 0.20 * d));
+    }
+
+    // ---- 2: Dots, round LED dots stacked in columns ----
+    if (vstyle < 2.5) {
+        float rows = max(floor(size.y / cellW), 1.0);
+        float cellH = size.y / rows;
+        float ry = floor(y * rows);
+        float lit = step(ry / rows, h);
+        float tip = step(h - 1.0 / rows, (ry + 0.5) / rows);
+        float2 lp = float2((fx - 0.5) * cellW, (fract(y * rows) - 0.5) * cellH);
+        float r = min(cellW, cellH) * 0.36;
+        float shape = 1.0 - smoothstep(r - 0.8, r + 0.8, length(lp));
+        float3 col = mix(col0, white, tip * 0.55);
+        float a = shape * lit * intensity * (0.65 + 0.35 * tip);
+        return finish(col, a);
+    }
+
+    // ---- 3: Wave, a glowing line that swings with the music ----
+    if (vstyle < 3.5) {
+        float w = flow(uv.x, 0.0);
+        float carrier = 0.6 * sin(uv.x * 14.0 + time * 3.0) + 0.4 * sin(uv.x * 27.0 - time * 4.3);
+        float yc = 0.5 + carrier * w * 0.5;
+        float dist = abs(uv.y - yc) * size.y;
+        float t = max(size.y * 0.018, 1.6);
+        float core = 1.0 - smoothstep(t, t + 1.4, dist);
+        float glow = exp(-dist / max(size.y * 0.05, 1.0)) * 0.45;
+
+        float carrier2 = 0.6 * sin(uv.x * 11.0 - time * 2.4 + 1.3) + 0.4 * sin(uv.x * 23.0 + time * 3.6);
+        float yc2 = 0.5 + carrier2 * w * 0.35;
+        float dist2 = abs(uv.y - yc2) * size.y;
+        float echo = (1.0 - smoothstep(t * 0.6, t * 0.6 + 1.2, dist2)) * 0.45;
+
+        float a = max(max(core, glow), echo) * intensity;
+        float3 col = mix(col0, white, core * 0.45);
+        return finish(col, a);
+    }
+
+    // ---- 4: Area, a smooth filled spectrum with a bright edge ----
+    if (vstyle < 4.5) {
+        float w = flow(uv.x, 3.0);
+        float fill = step(y, w) * (0.12 + 0.38 * clamp(y / max(w, 0.001), 0.0, 1.0));
+        float edge = 1.0 - smoothstep(0.0, 2.6 / size.y, abs(y - w));
+        float a = max(fill, edge) * intensity;
+        float3 col = mix(col0, white, edge * 0.55);
+        return finish(col, a);
+    }
+
+    // ---- 5: LED, stacked segments with dim ghost segments ----
+    if (vstyle < 5.5) {
+        float segs = 14.0;
+        float sy = fract(y * segs);
+        float si = floor(y * segs);
+        float segOn = step(0.14, sy) * step(sy, 0.86);
+        float lit = step(si / segs, h);
+        float inner = step(0.14, fx) * step(fx, 0.86);
+        float3 col = mix(col0, white, smoothstep(0.55, 1.0, si / segs) * 0.65);
+        float a = (lit + (1.0 - lit) * 0.07) * segOn * inner * intensity;
+        return finish(col, a);
+    }
+
+    // ---- 6: Capsules, rounded pill bars ----
+    if (vstyle < 6.5) {
+        float r = cellW * 0.36;
+        float lx = (fx - 0.5) * cellW;
+        float ypx = y * size.y;
+        float hpx = h * size.y;
+        float cy = clamp(ypx, r, max(hpx - r, r));
+        float d = length(float2(lx, ypx - cy)) - r;
+        float shape = 1.0 - smoothstep(-0.7, 0.7, d);
+        float3 col = mix(col0, white, smoothstep(0.55, 1.0, y / max(h, 0.001)) * 0.35);
+        return finish(col, shape * intensity * (1.0 - 0.20 * y));
+    }
+
+    // ---- 7: Needles, thin lines with a floating peak dot ----
+    if (vstyle < 7.5) {
+        float nw = max(cellW * 0.10, 1.2);
+        float lx = abs((fx - 0.5) * cellW);
+        float line = (1.0 - smoothstep(nw * 0.5 - 0.5, nw * 0.5 + 0.5, lx)) * step(y, h);
+        float ph = min(h + 0.03 + playing * 0.05 * (0.5 + 0.5 * sin(time * 3.0 + idx)), 1.0);
+        float dr = max(cellW * 0.16, 2.0);
+        float2 dp = float2((fx - 0.5) * cellW, (y - ph) * size.y);
+        float peak = 1.0 - smoothstep(dr - 0.8, dr + 0.8, length(dp));
+        float a = max(line * 0.80, peak) * intensity;
+        float3 col = mix(col0, white, peak);
+        return finish(col, a);
+    }
+
+    // ---- 8: Aurora, soft overlapping glow layers ----
+    float h1 = flow(uv.x, 0.0);
+    float h2 = flow(uv.x, 2.1) * 0.85;
+    float h3 = flow(uv.x, 4.3) * 0.65;
+    float a1 = pow(1.0 - clamp(y / max(h1, 0.001), 0.0, 1.0), 1.6) * 0.80;
+    float a2 = pow(1.0 - clamp(y / max(h2, 0.001), 0.0, 1.0), 1.6) * 0.60;
+    float a3 = pow(1.0 - clamp(y / max(h3, 0.001), 0.0, 1.0), 1.6) * 0.50;
+    float3 c1 = col0;
+    float3 c2 = mix(col0, white, 0.40);
+    float3 c3 = col0;
+    if (colorMode < 0.5) {
+        c3 = mix(float3(cover.rgb), col0, 0.5);
+    }
+    float aT = 1.0 - (1.0 - a1) * (1.0 - a2) * (1.0 - a3);
+    float3 col = (c1 * a1 + c2 * a2 + c3 * a3) / max(a1 + a2 + a3, 0.001);
+    return finish(col, aT * intensity);
+}

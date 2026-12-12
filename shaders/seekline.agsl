@@ -1,0 +1,26 @@
+// seekline.agsl: the slim default (line) seek bar for Sn-Float. A thin rounded line: a faint track and a brighter played part.
+// A transparent progress bar sits on top for touch, like the other seek bar styles.
+uniform float2 size;
+uniform float density;
+uniform float progress;
+
+half4 main(float2 p) {
+    float2 q = p / density;
+    float2 s = size / density;
+    float m = 8.0;
+    float xa = m;
+    float xb = s.x - m;
+    float xp = xa + clamp(progress, 0.0, 1.0) * (xb - xa);
+    float yc = s.y * 0.5;
+
+    // distance to the played segment and to the whole track (rounded ends)
+    float dxP = max(max(xa - q.x, 0.0), q.x - xp);
+    float dP = length(float2(dxP, q.y - yc));
+    float dxT = max(max(xa - q.x, 0.0), q.x - xb);
+    float dT = length(float2(dxT, q.y - yc));
+
+    float aP = 1.0 - smoothstep(0.6, 1.4, dP);     // played: about 2 dp thick
+    float aT = (1.0 - smoothstep(0.4, 1.1, dT)) * 0.25; // track: about 1.5 dp thick, faint
+    float a = clamp(max(aP, aT), 0.0, 1.0);
+    return half4(a, a, a, a);
+}

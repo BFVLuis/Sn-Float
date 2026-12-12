@@ -1,0 +1,63 @@
+// seekdots.agsl: dotted seek bar for Sn-Float.
+// A row of small dots. The dots already played are bright and ripple gently with the bass, the ones still
+// to come stay small and dim. A bigger knob with a soft halo marks the playhead, and the dots right next to
+// it swell. A transparent progress bar sits on top of this for touch (the manifest does that).
+// Output is premultiplied: rgb never exceeds alpha.
+uniform float2 size;
+uniform float density;
+uniform float progress;
+uniform float time;
+uniform float bass;
+uniform float playing;
+uniform float react;
+uniform float tIdx;
+layout(color) uniform half4 accent;
+
+float3 themeA(float t) {
+    if (t < 1.5) { return float3(0.96, 0.97, 1.00); }
+    if (t < 2.5) { return float3(1.00, 0.42, 0.62); }
+    if (t < 3.5) { return float3(0.40, 0.82, 1.00); }
+    if (t < 4.5) { return float3(1.00, 0.80, 0.32); }
+    return float3(0.40, 1.00, 0.76);
+}
+
+half4 main(float2 p) {
+    float2 q = p / density;
+    float2 s = size / density;
+    float m = 8.0;                                   // the knob travels m .. width - m, like the other seek bars
+    float len = s.x - 2.0 * m;
+    float n = floor(len / 11.0) + 1.0;               // about one dot every 11 dp
+    float stp = len / (n - 1.0);
+    float yc = s.y * 0.5;
+    float xp = m + clamp(progress, 0.0, 1.0) * len;
+    float k = clamp(react, 0.0, 1.0) * clamp(bass, 0.0, 1.0);
+
+    // the dot this pixel belongs to
+    float idx = clamp(floor((q.x - m) / stp + 0.5), 0.0, n - 1.0);
+    float cx = m + idx * stp;
+    float played = 1.0 - smoothstep(xp - 0.5 * stp, xp + 0.5 * stp, cx);
+    float behind = clamp((xp - cx) / 70.0, 0.0, 1.0);          // 0 at the playhead, 1 far behind it
+    float near = exp(-abs(cx - xp) / 16.0);                    // swell next to the playhead
+
+    // played dots ripple up and down, strongest close to the playhead and on the bass
+    float amp = playing * (0.4 + 1.5 * k) * (1.0 - behind) * played;
+    float cy = yc + amp * sin(time * 4.0 - idx * 0.7);
+    float r = mix(1.0, 1.4, played) + near * (1.0 + 0.9 * k * playing);
+
+    float sd = length(q - float2(cx, cy)) - r;
+    float dotA = (1.0 - smoothstep(-0.3, 0.8, sd)) * mix(0.32, 1.0, played);
+    dotA *= step(m - 0.5 * stp, q.x) * step(q.x, s.x - m + 0.5 * stp);
+
+    // playhead knob and its halo, faded out before the edges of the shader
+    float ew = smoothstep(0.0, 8.0, min(q.x, s.x - q.x)) * smoothstep(0.0, 8.0, min(q.y, s.y - q.y));
+    float kd = length(q - float2(xp, yc));
+    float knob = 1.0 - smoothstep(3.4, 4.2, kd);
+    float halo = exp(-max(kd - 4.0, 0.0) / 4.0) * (0.28 + 0.28 * k) * (1.0 - smoothstep(4.0, 14.0, kd)) * ew;
+
+    float aw = clamp(max(dotA, knob), 0.0, 1.0);
+    float ah = clamp(halo, 0.0, 1.0);
+    float3 hc = (accent.a > 0.5) ? mix(float3(1.0), float3(accent.rgb), 0.55) : float3(1.0);
+    if (tIdx > 0.5) { hc = mix(float3(1.0), themeA(tIdx), 0.75); }
+    float a = aw + ah * (1.0 - aw);
+    return half4(float4(float3(1.0) * aw + hc * ah * (1.0 - aw), a));
+}

@@ -1,0 +1,85 @@
+// seekwave.agsl: the wave seek bar (from Yeno's Orbit, adapted for Sn-Float). A live sine wave up to the playhead (taller on the bass), a thin line after it and a glowing knob. A transparent progress bar sits on top for touch. tIdx 0 = white with an accent halo.
+// a thin straight line after it, and a glowing knob with an accent-coloured halo. A transparent seek bar sits on top for touch.
+// v1.5: slim look (thinner line, smaller knob, lower wave).
+// v1.4: smoother wave while dragging (eased growth and taper, slope-correct line thickness, anti-aliased playhead edge).
+// v1.3: the knob halo and wave bloom now fade out before the edge of the shader (no faint box around the bar).
+uniform float2 size;
+uniform float density;
+uniform float progress;
+uniform float time;
+uniform float bass;
+uniform float playing;
+uniform float react;
+uniform float tIdx;
+layout(color) uniform half4 accent;
+
+float3 themeA(float t) {
+    if (t < 1.5) { return float3(0.96, 0.97, 1.00); }
+    if (t < 2.5) { return float3(1.00, 0.42, 0.62); }
+    if (t < 3.5) { return float3(0.40, 0.82, 1.00); }
+    if (t < 4.5) { return float3(1.00, 0.80, 0.32); }
+    return float3(0.40, 1.00, 0.76);
+}
+
+float3 themeB(float t) {
+    if (t < 1.5) { return float3(0.72, 0.80, 1.00); }
+    if (t < 2.5) { return float3(1.00, 0.72, 0.48); }
+    if (t < 3.5) { return float3(0.62, 0.56, 1.00); }
+    if (t < 4.5) { return float3(1.00, 0.54, 0.36); }
+    return float3(0.36, 0.80, 1.00);
+}
+
+float sm5(float t) {
+    t = clamp(t, 0.0, 1.0);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+// derivative of sm5 with respect to t
+float sm5d(float t) {
+    t = clamp(t, 0.0, 1.0);
+    float u = t * (1.0 - t);
+    return 30.0 * u * u;
+}
+
+half4 main(float2 p) {
+    float2 q = p / density;
+    float2 s = size / density;
+    float m = 8.0;
+    float xp = m + clamp(progress, 0.0, 1.0) * (s.x - 2.0 * m);
+    float yc = s.y * 0.5;
+    float k = clamp(react, 0.0, 1.0) * clamp(bass, 0.0, 1.0);
+    // v1.4: smoother while dragging. The wave now grows out of the start and tapers into the knob
+    // with gentle curves, so it stays smooth as the playhead moves. The line thickness also follows
+    // the true slope of the wave, including the taper.
+    float grow = sm5((xp - m) / 60.0);
+    float amp = playing * (2.0 + 2.8 * k) * grow;
+    float tHead = (q.x - m) / 16.0;
+    float tTail = (xp - q.x) / 40.0;
+    float e1 = sm5(tHead);
+    float e2 = sm5(tTail);
+    float env = e1 * e2;
+    float envD = sm5d(tHead) / 16.0 * e2 - e1 * sm5d(tTail) / 40.0;
+    float ph = q.x * 0.115 - time * 3.2;
+    float y = yc + amp * env * sin(ph);
+    float sl = amp * (envD * sin(ph) + env * 0.115 * cos(ph));
+    float dd = abs(q.y - y) / sqrt(1.0 + sl * sl);
+    float played = 1.0 - smoothstep(xp - 0.75, xp + 0.75, q.x);
+    float thick = 0.85 + 0.45 * smoothstep(xp - 70.0, xp, q.x);
+    float aP = (1.0 - smoothstep(thick, thick + 0.9, dd)) * played * smoothstep(m - 3.0, m + 3.0, q.x);
+    float aR = (1.0 - smoothstep(0.5, 1.1, abs(q.y - yc))) * (1.0 - played) * step(q.x, s.x - m + 3.0) * 0.38;
+
+    // every glow fades to nothing at the shader's edges
+    float ew = smoothstep(0.0, 8.0, min(q.x, s.x - q.x)) * smoothstep(0.0, 8.0, min(q.y, s.y - q.y));
+    float bloomW = exp(-dd / 4.0) * 0.10 * played * smoothstep(m, m + 10.0, q.x) * smoothstep(0.0, 10.0, min(q.y, s.y - q.y));
+
+    float kd = length(q - float2(xp, yc));
+    float knob = 1.0 - smoothstep(3.6, 4.4, kd);
+    float halo = exp(-max(kd - 4.2, 0.0) / 4.0) * (0.28 + 0.28 * k) * (1.0 - smoothstep(4.2, 14.0, kd)) * ew;
+
+    float aw = clamp(max(max(aP, aR), knob), 0.0, 1.0);
+    float ah = clamp(max(halo, bloomW), 0.0, 1.0);
+    float3 hc = (accent.a > 0.5) ? mix(float3(1.0), float3(accent.rgb), 0.55) : float3(1.0);
+    if (tIdx > 0.5) { hc = mix(float3(1.0), themeA(tIdx), 0.75); }
+    float a = aw + ah * (1.0 - aw);
+    return half4(float4(float3(1.0) * aw + hc * ah * (1.0 - aw), a));
+}

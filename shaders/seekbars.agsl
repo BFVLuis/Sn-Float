@@ -1,0 +1,65 @@
+// seekbars.agsl: equaliser-bar seek bar (from Yeno's Orbit, adapted for Sn-Float). Played bars dance to the music in the album colour, the rest wait small and dim. tIdx 0 = album colour.
+uniform float2 size;
+uniform float time;
+uniform float progress;
+uniform float level;
+uniform float bass;
+uniform float mid;
+uniform float treble;
+uniform float playing;
+uniform float density;
+uniform float tIdx;
+layout(color) uniform half4 cover;
+
+float hash1(float n) {
+    return fract(sin(n * 12.9898) * 43758.5453);
+}
+
+// DYNAMIC SEEK BAR 2 - EQUALIZER BARS
+// every bar that was already played dances to the music, the rest wait small and dim
+float3 themeA(float t) {
+    if (t < 1.5) { return float3(0.96, 0.97, 1.00); }
+    if (t < 2.5) { return float3(1.00, 0.42, 0.62); }
+    if (t < 3.5) { return float3(0.40, 0.82, 1.00); }
+    if (t < 4.5) { return float3(1.00, 0.80, 0.32); }
+    return float3(0.40, 1.00, 0.76);
+}
+
+half4 main(float2 p) {
+    float d = max(density, 1.0);
+    float W = size.x;
+    float H = size.y;
+    float cy = H * 0.5;
+    float px = clamp(progress, 0.0, 1.0) * W;
+
+    float cell = 7.0 * d;
+    float n = max(floor(W / cell), 1.0);
+    float cw = W / n;
+    float idx = clamp(floor(p.x / cw), 0.0, n - 1.0);
+    float cx = (idx + 0.5) * cw;
+    float bw = 2.0 * d;
+
+    float t = idx / n;
+    float e = mix(bass, mix(mid, treble, smoothstep(0.5, 1.0, t)), smoothstep(0.0, 0.5, t));
+    float jit = 0.55 + 0.45 * sin(time * (2.0 + hash1(idx) * 4.0) + idx * 1.7);
+
+    float played = 1.0 - smoothstep(px - 0.5 * cw, px + 0.5 * cw, cx);
+    float cur = 1.0 - smoothstep(0.0, 1.2 * cw, abs(cx - px));
+
+    float hLive = H * 0.7 * (0.22 + 0.62 * e * jit + 0.10 * level) * (0.35 + 0.65 * playing);
+    float hIdle = H * 0.11;
+    float h = mix(hIdle, hLive, played);
+    h = max(h, hIdle) + cur * H * 0.08;
+    h = min(h, H - 2.0 * d);
+
+    float r = bw * 0.5;
+    float2 q = abs(p - float2(cx, cy)) - float2(bw * 0.5 - r, h * 0.5 - r);
+    float sd = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    float m = 1.0 - smoothstep(-0.5 * d, 0.7 * d, sd);
+
+    float3 tint = clamp(float3(cover.rgb) * 1.5 + 0.22, 0.0, 1.0);
+    if (tIdx > 0.5) { tint = themeA(tIdx); }
+    float3 col = mix(float3(1.0), tint, played * (1.0 - cur));
+    float a = mix(0.28, 1.0, played) * m;
+    return half4(half3(col * a), half(a));
+}
